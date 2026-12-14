@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -12,12 +13,14 @@
 enum demo_entry {
 	DEMO_POSIX,
 	DEMO_SYSV,
+	DEMO_MEMFD,
 	DEMO_ENTRY_MAX,
 };
 
 static char *string[DEMO_ENTRY_MAX] = {
 	"posix",
 	"sysv",
+	"memfd",
 };
 
 static enum demo_entry test_demo_entry(char *entry)
@@ -55,8 +58,8 @@ static void test_posix_shmem(void)
 
 static void test_sysv_shmem(void)
 {
-        int shmid;
-        char *buf;
+	int shmid;
+	char *buf;
 	char tmp;
 
 	shmid = shmget(0x22, 4096, IPC_CREAT | 0666);
@@ -69,6 +72,23 @@ static void test_sysv_shmem(void)
 	shmctl(shmid, IPC_RMID, NULL);
 }
 
+static void test_memfd_shmem(void)
+{
+	int fd;
+	char *buf;
+	char tmp;
+
+	fd = memfd_create("memfd_file", MFD_CLOEXEC);
+	ftruncate(fd, 4096);
+
+	buf = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	tmp = *buf;
+	*buf = 0x3;
+	munmap(buf, 4096);
+
+	close(fd);
+}
+
 int main(int argc, char *argv[])
 {
 	switch (test_demo_entry(argv[1])) {
@@ -78,6 +98,9 @@ int main(int argc, char *argv[])
 			break;
 		case DEMO_SYSV:
 			test_sysv_shmem();
+			break;
+		case DEMO_MEMFD:
+			test_memfd_shmem();
 			break;
 	}
 
