@@ -1,0 +1,171 @@
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index a3a98dc474c3..5d53066f5a55 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -335,6 +335,31 @@ static inline bool lru_cache_disabled(void)
+ }
+ 
+ extern unsigned long shrink_all_memory(unsigned long nr_pages);
++unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
++				gfp_t gfp_mask, const nodemask_t *mask);
++
++#define MEMCG_RECLAIM_MAY_SWAP (1 << 1)
++#define MEMCG_RECLAIM_PROACTIVE (1 << 2)
++enum {
++	MIN_SWAPPINESS = 0,
++	MAX_SWAPPINESS = 200,
++
++	/* Just reclaim from anon folios in proactive memory reclaim */
++	SWAPPINESS_ANON_ONLY = MAX_SWAPPINESS + 1,
++};
++
++unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
++					   unsigned long nr_pages,
++					   gfp_t gfp_mask,
++					   unsigned int reclaim_options,
++					   int *swappiness);
++int user_proactive_reclaim(char *buf,
++			   struct mem_cgroup *memcg, pg_data_t *pgdat);
++unsigned long reclaim_pages(struct list_head *folio_list);
++unsigned int reclaim_clean_pages_from_list(struct zone *zone,
++					   struct list_head *folio_list);
++bool folio_isolate_lru(struct folio *folio);
++void folio_putback_lru(struct folio *folio);
+ long remove_mapping(struct address_space *mapping, struct folio *folio);
+ long remove_mapping_set_shadow(struct address_space *mapping,
+ 			       struct folio *folio,
+diff --git a/mm/folio.c b/mm/folio.c
+index 7a3394e7c5dc..4d9300929ff5 100644
+--- a/mm/folio.c
++++ b/mm/folio.c
+@@ -908,6 +908,7 @@ void lru_add_drain_all(void)
+ 	lru_add_drain();
+ }
+ #endif /* CONFIG_SMP */
++EXPORT_SYMBOL_GPL(lru_add_drain_all);
+ 
+ /**
+  * lru_cache_drain_for_folio() - drain LRU caches if the caches might hold
+diff --git a/mm/internal.h b/mm/internal.h
+index 7f360bb2b6ab..365dfecdde9d 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -65,27 +65,9 @@ bool madvise_free_try_prepare_folio(struct folio *folio, int nr_mappings);
+ 
+ /* mm/vmscan.c */
+ unsigned long zone_reclaimable_pages(struct zone *zone);
+-unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+-				gfp_t gfp_mask, const nodemask_t *mask);
+ unsigned long lruvec_lru_size(struct lruvec *lruvec, enum lru_list lru,
+ 			      int zone_idx);
+ 
+-#define MEMCG_RECLAIM_MAY_SWAP (1 << 1)
+-#define MEMCG_RECLAIM_PROACTIVE (1 << 2)
+-enum {
+-	MIN_SWAPPINESS = 0,
+-	MAX_SWAPPINESS = 200,
+-
+-	/* Just reclaim from anon folios in proactive memory reclaim */
+-	SWAPPINESS_ANON_ONLY = MAX_SWAPPINESS + 1,
+-};
+-
+-unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+-					   unsigned long nr_pages,
+-					   gfp_t gfp_mask,
+-					   unsigned int reclaim_options,
+-					   int *swappiness);
+-
+ #ifdef CONFIG_NUMA
+ extern int sysctl_min_unmapped_ratio;
+ extern int sysctl_min_slab_ratio;
+@@ -730,11 +712,7 @@ extern unsigned long highest_memmap_pfn;
+ /*
+  * in mm/vmscan.c:
+  */
+-bool folio_isolate_lru(struct folio *folio);
+-void folio_putback_lru(struct folio *folio);
+ extern void reclaim_throttle(pg_data_t *pgdat, enum vmscan_throttle_state reason);
+-int user_proactive_reclaim(char *buf,
+-			   struct mem_cgroup *memcg, pg_data_t *pgdat);
+ 
+ /*
+  * in mm/rmap.c:
+@@ -1229,10 +1207,6 @@ extern unsigned long  __must_check vm_mmap_pgoff(struct file *, unsigned long,
+         unsigned long, unsigned long,
+         unsigned long, unsigned long);
+ 
+-unsigned long reclaim_pages(struct list_head *folio_list);
+-unsigned int reclaim_clean_pages_from_list(struct zone *zone,
+-					    struct list_head *folio_list);
+-
+ enum ttu_flags;
+ struct tlbflush_unmap_batch;
+ 
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index a44cdbb30569..099f298f3876 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -924,6 +924,7 @@ void folio_putback_lru(struct folio *folio)
+ 	folio_add_lru(folio);
+ 	folio_put(folio);		/* drop ref from isolate */
+ }
++EXPORT_SYMBOL_GPL(folio_putback_lru);
+ 
+ enum folio_references {
+ 	FOLIOREF_RECLAIM,
+@@ -1745,6 +1746,7 @@ unsigned int reclaim_clean_pages_from_list(struct zone *zone,
+ 			    -(long)stat.nr_lazyfree_fail);
+ 	return nr_reclaimed;
+ }
++EXPORT_SYMBOL_GPL(reclaim_clean_pages_from_list);
+ 
+ /*
+  * Update LRU sizes after isolating pages. The LRU size updates must
+@@ -1920,6 +1922,7 @@ bool folio_isolate_lru(struct folio *folio)
+ 
+ 	return ret;
+ }
++EXPORT_SYMBOL_GPL(folio_isolate_lru);
+ 
+ /*
+  * A direct reclaimer may isolate SWAP_CLUSTER_MAX pages from the LRU list and
+@@ -2329,6 +2332,7 @@ unsigned long reclaim_pages(struct list_head *folio_list)
+ 
+ 	return nr_reclaimed;
+ }
++EXPORT_SYMBOL_GPL(reclaim_pages);
+ 
+ static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
+ 				 struct lruvec *lruvec, struct scan_control *sc)
+@@ -7013,6 +7017,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 
+ 	return nr_reclaimed;
+ }
++EXPORT_SYMBOL_GPL(try_to_free_pages);
+ 
+ #ifdef CONFIG_MEMCG
+ 
+@@ -7066,6 +7071,7 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ 	return 0;
+ }
+ #endif
++EXPORT_SYMBOL_GPL(try_to_free_mem_cgroup_pages);
+ 
+ static void kswapd_age_node(struct pglist_data *pgdat, struct scan_control *sc)
+ {
+@@ -7841,6 +7847,7 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
+ 
+ 	return nr_reclaimed;
+ }
++EXPORT_SYMBOL_GPL(shrink_all_memory);
+ #endif /* CONFIG_HIBERNATION */
+ 
+ /*
+@@ -8218,6 +8225,7 @@ int user_proactive_reclaim(char *buf,
+ 
+ 	return 0;
+ }
++EXPORT_SYMBOL_GPL(user_proactive_reclaim);
+ 
+ /**
+  * check_move_unevictable_folios - Move evictable folios to appropriate zone
